@@ -2,6 +2,9 @@
 #include "../script/LuaUI.hpp"
 #include "cg/script/LuaRuntime.hpp"
 #include "cg/session/ClientSession.hpp"
+#include "cg/platform/ClientEventLog.hpp"
+
+#include <Windows.h>
 #include <utility>
 
 namespace cg::ui {
@@ -182,6 +185,8 @@ bool CloseTopmostNonDefaultWindow(session::ClientSession& session)
     for (const auto& entry : state.windows)
         if (entry->window.state & WIN_STATE_ACTIVE) consider(entry->window);
     if (!target) return false;
+    // 自动战斗完整面板：ESC 等同点面板关闭按钮，战斗内退回小条 81；小条 81 不参与本流程。
+    if (target->id == WIN_AUTOBATTLE && script::EscapeAutoBattlePanel(session)) return true;
     target->state |= WIN_STATE_CLOSE;
     return true;
 }
@@ -198,8 +203,14 @@ void WindowRuntime_UpdateScene(session::ClientSession& session)
     auto& frame = session.UiFrame();
     const int scene = session.WorldScene().sceneType, state = session.WorldScene().sceneState;
     if (scene != frame.lastScene || state != frame.lastSceneState) {
+        const std::uint64_t now = static_cast<std::uint64_t>(::GetTickCount64());
+        const std::uint64_t dwell = frame.lastSceneTick != 0 ? now - frame.lastSceneTick : 0;
+        frame.lastSceneTick = now;
         frame.lastScene = scene;
         frame.lastSceneState = state;
+        // dwell为该状态停留毫秒数，能直接看出战斗/地图哪一段开始变慢。
+        cg::platform::LogClientEvent("SCENE type=%d state=%d dwell=%llu", scene, state,
+            static_cast<unsigned long long>(dwell));
         script::LuaProcessWinMgrSceneStateChanged(session, scene, state);
     }
 }

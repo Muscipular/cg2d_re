@@ -8,6 +8,7 @@
 #include "cg/session/ClientSession.hpp"
 #include "cg/text/Encoding.hpp"
 #include "cg/platform/LegacyWindow.hpp"
+#include "cg/platform/ClientEventLog.hpp"
 #include "cg/platform/platformTool.hpp"
 
 #include "../scene/character_select/CharacterSelectSceneDependencies.hpp"
@@ -37,6 +38,7 @@
 #include "cg/platform/MainLoop.hpp"
 #include "cg/ui/WindowRuntime.hpp"
 #include "cg/world/SceneState.hpp"
+#include "cg/world/ClientTweaks.hpp"
 #include "../world/AlbumState.hpp"
 #include "../world/BattleState.hpp"
 #include "../world/ChatHistory.hpp"
@@ -764,6 +766,9 @@ std::int32_t CgConnection::Impl::NetworkDispatch_512E40(
         static_cast<const std::uint8_t*>(received), capacity);
     const auto receivedSize = std::strlen(
         reinterpret_cast<const char*>(this->sendMessageBuffer)) + 1;
+    // 服务端功能指令：分词会把空格改写成 NUL，必须在切分前扫描整行原始报文。
+    cg::world::HandleServerTweakLine(
+        reinterpret_cast<const char*>(this->sendMessageBuffer));
     SplitReceivedBuffer_5173B0(
         reinterpret_cast<char*>(this->sendMessageBuffer));
     if (expectedId != connectionId || !this->active) return 0;
@@ -847,6 +852,8 @@ std::int32_t CgConnection::Impl::NetworkDispatch_512E40(
     if (TryDispatchReply<world::detail::HandleMiniMailConversationReply_50F9E0, T>(head, "KyN")) return 0;
     if (TryDispatchReply<world::HandlePlayerChatReply_50CAE0, I, T, I, I>(head, "zdr", 0x4U)) return 0;
     if (TryDispatchReply<world::HandleSystemChatReply_50CE10, T>(head, "Zd")) return 0;
+    if (TryDispatchReply<world::HandleRidingDirectReply_Client, T>(head, "riding")) return 0;
+    if (TryDispatchReply<script::HandleAutoBattleOpenReply_Client, T>(head, "reab")) return 0;
     if (TryDispatchReply<world::HandlePlayerPrimaryStatsReply_509650, T>(head, "aPc")) return 0;
     if (TryDispatchReply<world::HandlePlayerSecondaryStatsReply_509BA0, T>(head, "UU")) return 0;
     if (TryDispatchReply<world::HandlePetPrimaryStatsReply_50A6B0, I, T>(head, "IsSy", 0x4U)) return 0;
@@ -1102,6 +1109,8 @@ void CgConnection::Impl::HandleResponse_508800(cg::network::CgConnection& connec
     loginRequests.status = 2;
     loginRequests.loginErrorCode = std::bit_cast<std::int16_t>(
         static_cast<std::uint16_t>(value));
+    cg::platform::LogClientEvent("LOGIN REPLY result=%d text=%s",
+        static_cast<int>(value), text != nullptr ? text : "");
     const auto diagnostic = std::format(L"LOGIN REPLY RESULT={}", value);
     static_cast<void>(login::detail::AppendSystemLog_44B5C0(diagnostic));
     if (value != 0) {
@@ -1862,6 +1871,9 @@ SendResult CgConnection::SendAccountLoginRequest(const std::wstring_view executa
 {
     const auto session = CaptureSession();
     if (!impl_->active) return SendResult::Unavailable;
+    // 账号已确定：本进程的事件/图档日志以账号命名，截断重写。
+    const std::wstring accountText(account);
+    cg::platform::ResetEventLogForAccount(accountText.c_str());
     static_cast<void>(BuildProtocolCommand_517510(
         reinterpret_cast<char*>(impl_->sendMessageBuffer), "JFVf"));
 

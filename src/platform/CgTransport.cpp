@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstring>
 #include <limits>
 #include <mutex>
@@ -163,6 +164,20 @@ struct CgTransport::Impl {
         }
     }
 
+    // 只容忍网络类瞬时错误；RST、FIN、WSAECONNABORTED等确定失效的错误仍立即断线。
+    static bool IsTransientNetworkError(const int error) noexcept
+    {
+        switch (error) {
+        case WSAENETRESET:
+        case WSAETIMEDOUT:
+        case WSAENOBUFS:
+        case WSAEINTR:
+            return true;
+        default:
+            return false;
+        }
+    }
+
     void Transfer(const Request& request, SOCKET socket, WSAEVENT event)
     {
         bool peerClosing = false;
@@ -204,7 +219,8 @@ struct CgTransport::Impl {
                     receiveRetryTick = 0;
                     break;
                 }
-                if (count < 0 && !peerClosing && error != WSAECONNRESET && retryReceive()) break;
+                // 仅瞬时网络错误容忍重试；RST/FIN/中止等确定失效的错误立即判定断线。
+                if (count < 0 && !peerClosing && IsTransientNetworkError(error) && retryReceive()) break;
                 status.error = error == WSAEWOULDBLOCK ? closeError : error;
                 status.phase = ConnectionPhase::Receive;
                 status.state = status.error ? ConnectionState::Failed : ConnectionState::Closed;
@@ -268,7 +284,7 @@ struct CgTransport::Impl {
                 if ((networkEvents.lNetworkEvents & FD_READ) && networkEvents.iErrorCode[FD_READ_BIT]) {
                     const int error = networkEvents.iErrorCode[FD_READ_BIT];
                     // 同一次接收失败可能同时带来FD_READ错误，已有待重试时不重复计数。
-                    if (!peerClosing && error != WSAECONNRESET
+                    if (!peerClosing && IsTransientNetworkError(error)
                         && (receiveRetryTick != 0 || retryReceive())) continue;
                     Publish(request.id, ConnectionState::Failed, ConnectionPhase::Receive, error);
                     return;

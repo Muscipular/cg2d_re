@@ -2542,12 +2542,11 @@ LuaFunction(WinMgr_playSe) {
 }
 
 LuaFunction(WinMgr_loadAndPlayBGM) {
-    int bgmNo = static_cast<int>(luaL_checkinteger(L, 1));
+    const int bgmNo = static_cast<int>(luaL_checkinteger(L, 1));
     if (bgmNo < 0 || bgmNo >= 512) {
         return luaL_argerror(L, 1, "bgmNo must be in range 0..511");
     }
-    const int result = audio::LoadMappedBgm(GetLuaConnection(L).Owner(), bgmNo);
-    lua_pushinteger(L, result);
+    lua_pushinteger(L, audio::LoadMappedBgm(GetLuaConnection(L).Owner(), bgmNo));
     return 1;
 }
 

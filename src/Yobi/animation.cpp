@@ -1,4 +1,5 @@
 #include "animation.hpp"
+#include "battle_skill_effect.hpp"
 #include "cg/session/ClientSession.hpp"
 #include "map_actor.hpp"
 #include "base.hpp"
@@ -33,7 +34,9 @@ void GetYobiAttachmentCoordinate(
 {
     std::int16_t coordinateX;
     std::int16_t coordinateY;
-    render::ReadGraphicCoordinate(action->graphicIndex, coordinateX, coordinateY);
+    if (!ReadServerAnimeAnchor(*action, coordinateX, coordinateY)) {
+        render::ReadGraphicCoordinate(action->graphicIndex, coordinateX, coordinateY);
+    }
     x = applyFlip && (action->drawMode.mixFlags & render::GraphicMixFlag_FlipX) != 0
         ? -static_cast<std::int32_t>(coordinateX) : coordinateX;
     y = coordinateY;
@@ -135,33 +138,22 @@ static bool ApplyYobiAnimeFrame(
         ApplyYobiGraphicFlip(action, action->graphicIndex);
     }
 
-    const auto* const coordinates = static_cast<resource::animation::detail::CoordinateEntry*>(
-        resource::animation::gAnimateRecords9A4A58[animeIndex].coordinates);
-    std::int32_t coordinateIndex = 0;
-    if (coordinates != nullptr) {
-        const auto count = resource::animation::gAnimateRecords9A4A58[animeIndex].coordinateCount;
-        if (count > 0) {
-            const std::uint32_t graphicIndex = static_cast<std::uint32_t>(action->graphicIndex);
-            for (; coordinateIndex < count; ++coordinateIndex) {
-                if (coordinates[coordinateIndex].graphicIndex == graphicIndex) {
-                    break;
-                }
+    const auto& record = resource::animation::gAnimateRecords9A4A58[animeIndex];
+    std::int16_t anchorX = 0, anchorY = 0;
+    if (!ReadServerAnimeAnchor(*action, anchorX, anchorY) && record.coordinates) {
+        for (std::size_t index = 0; index < record.coordinateCount; ++index) {
+            const auto& point = record.coordinates[index];
+            if (point.graphicIndex == static_cast<std::uint32_t>(action->graphicIndex)) {
+                anchorX = point.x;
+                anchorY = point.y;
+                break;
             }
         }
     }
     const std::uint32_t frameIndex = action->frameIndex;
-    action->frameX = frames[frameIndex].x;
-    action->frameY = frames[frameIndex].y;
-    if (coordinates != nullptr
-        && coordinateIndex < resource::animation::gAnimateRecords9A4A58[animeIndex].coordinateCount) {
-        const std::int32_t coordinateX = coordinates[coordinateIndex].x;
-        const std::int32_t frameX = action->frameX;
-        const std::int32_t x = frameX + coordinateX;
-        const std::int32_t frameY = action->frameY;
-        action->frameX = x;
-        const std::int32_t coordinateY = coordinates[coordinateIndex].y;
-        action->frameY = frameY + coordinateY;
-    }
+    const auto& currentFrame = frames[frameIndex];
+    action->frameX = currentFrame.x + anchorX;
+    action->frameY = currentFrame.y + anchorY;
     const std::uint8_t mode = action->drawMode.mixFlags;
     if ((mode & render::GraphicMixFlag_FlipX) != 0) {
         action->frameX = -action->frameX;

@@ -295,6 +295,34 @@ void InvalidateSessionBackground() noexcept
     gSessionBackgroundInvalid = true;
 }
 
+void InvalidateSessionViewport(session::ClientSession& session, const int oldWidth, const int oldHeight) noexcept
+{
+    auto& scene = session.WorldScene();
+    auto& map = scene.map;
+    // 同时平移当前和帧末快照，保留实际相机运动的差值。
+    const auto deltaX = static_cast<std::uint32_t>(platform::gWindowWidth / 2 - oldWidth / 2);
+    const auto deltaY = static_cast<std::uint32_t>(platform::gWindowHeight / 2 - oldHeight / 2);
+    map.projectionSourceA += deltaX;
+    map.projectionSourceC += deltaX;
+    map.projectionSnapshotA += deltaX;
+    map.projectionSnapshotC += deltaX;
+    map.projectionSourceB += deltaY;
+    map.projectionSourceD += deltaY;
+    map.projectionSnapshotB += deltaY;
+    map.projectionSnapshotD += deltaY;
+    map.autoMapWindowDirty = 1;
+    map.surfaceCacheEnabled = 0;
+    scene.mapActorDrawKeyCount = 0;
+    if (map.crypt && map.width && map.height) {
+        detail::UpdatePlayerMapWindow_468200(session);
+        scene.movement.mapWindowReloadPending = 1;
+    }
+    // 进行中的转场不能再消费旧尺寸快照；沿已有后台完成分支收尾。
+    // 后续 BeginSceneTransition 会按当前会话重新建立正常像素策略。
+    scene.skipTransitionPixels = true;
+    scene.forceRender = 1;
+}
+
 bool PrepareSessionBackground(session::ClientSession& session)
 {
     if (cg::session::GetClientHost().CurrentSession() != &session) {
@@ -355,7 +383,7 @@ void __cdecl DrawMapScene_46CF60(session::ClientSession& session, const std::int
         const auto mapId = std::bit_cast<std::int32_t>(session.WorldScene().map.mapId);
         if (detail::ReadMapCacheRectangle_468C40(session,
                 mapId, floor, loadXStart, loadYStart, loadXEnd, loadYEnd,
-                session.WorldScene().map.data.tiles.data(), session.WorldScene().map.data.objects.data(), session.WorldScene().map.data.hits.data()) < 0) {
+                session.WorldScene().map.data.tiles.data(), session.WorldScene().map.data.objects.data(), session.WorldScene().map.data.hits.data(), kMapViewportCells) < 0) {
             return;
         }
         const std::int32_t walkYEnd = session.WorldScene().map.yEnd;

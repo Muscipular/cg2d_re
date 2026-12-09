@@ -191,6 +191,12 @@ void RelayoutAfterResolutionChange(session::ClientSession& session,
             ReflowPosition(saved.x, saved.y, prototype.width, prototype.height,
                 oldWidth, oldHeight, newWidth, newHeight);
         }
+        // 快捷栏底图在原生布局中延伸过右边界，按钮位置以适配后的右锚点为准。
+        if (id == WindowId_ShortcutBar) {
+            state.x = prototype.defaultX;
+            if (window) window->x = prototype.defaultX;
+            native.savedData.records[id].x = prototype.defaultX;
+        }
     }
 
     for (const auto& extension : session.UiFrame().extension.windows) {

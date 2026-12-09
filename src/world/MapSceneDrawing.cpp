@@ -266,7 +266,7 @@ void CaptureBattleBackgroundSnapshot_43CB10(session::ClientSession& session)
     static_cast<void>(ResetMapDrawCacheCounts_46BD40());
     DrawMapScene_46CF60(session, 0);
     const std::int32_t imageNo = session.WorldScene().battle.backgroundImage;
-    static_cast<void>(cg::render::DrawBattleBackgroundScaled(200, imageNo));
+    static_cast<void>(cg::render::DrawBattleBackground(200, imageNo));
     render::SortTextures_520790();
     if (submitPixels) {
         static_cast<void>(render::ClearSurface_4512C0(session.WorldScene().backgroundColor));
@@ -286,6 +286,25 @@ void CaptureBattleBackgroundSnapshot_43CB10(session::ClientSession& session)
 } // namespace cg::world::detail
 
 namespace cg::world {
+
+static bool ReloadVisibleMapRectangle(session::ClientSession& session, const bool cutMode)
+{
+    auto& map = session.WorldScene().map;
+    auto& data = map.data;
+    if (detail::ReadMapCacheRectangle_468C40(session,
+            std::bit_cast<std::int32_t>(map.mapId), map.floor, map.xStart, map.yStart, map.xEnd, map.yEnd,
+            data.tiles.data(), data.objects.data(), data.hits.data(), kMapViewportCells) < 0) {
+        return false;
+    }
+    if (cutMode) {
+        detail::BuildMapWalkability_46D9C0(session, map.xStart, map.yStart, map.xEnd, map.yEnd,
+            data.tiles.data(), data.objects.data(), data.hits.data(), data.walkability.data());
+    } else {
+        detail::BuildGraphicMapWalkability_4693F0(map.xStart, map.yStart, map.xEnd, map.yEnd,
+            data.tiles.data(), data.objects.data(), data.hits.data(), data.walkability.data());
+    }
+    return true;
+}
 
 // 仅标记进程共享像素失效；不保存会话画面或隐式活动会话。
 static bool gSessionBackgroundInvalid = false;
@@ -338,13 +357,17 @@ bool PrepareSessionBackground(session::ClientSession& session)
     const auto& scene = session.WorldScene();
     if (scene.sceneType == 10 && static_cast<std::uint32_t>(scene.sceneState) >= 2u
         && static_cast<std::uint32_t>(scene.sceneState) <= 6u) {
+        // 缩放改变了可见矩形及行跨度，先以新跨度读取瓦片再生成战斗快照。
+        if (scene.movement.mapWindowReloadPending && !ReloadVisibleMapRectangle(session, scene.map.resourceMode == 1)) {
+            return false;
+        }
         render::gGraphicQueue.count = 0;
         render::gTextQueue.count = 0;
         static_cast<void>(render::ResetGraphicCache_456D30());
         static_cast<void>(ResetMapDrawCacheCounts_46BD40());
         render::GraphicDescriptor16 descriptor {};
         detail::QueueMapLayers(session, scene.map.resourceMode == 1, 0, descriptor, false);
-        static_cast<void>(render::DrawBattleBackgroundScaled(200, scene.battle.backgroundImage));
+        static_cast<void>(render::DrawBattleBackground(200, scene.battle.backgroundImage));
         render::SortTextures_520790(false);
         const std::uint32_t previousQueueMode = render::gRenderQueueMode103CF10;
         render::gRenderQueueMode103CF10 = 0;
@@ -375,31 +398,8 @@ void __cdecl DrawMapScene_46CF60(session::ClientSession& session, const std::int
     if ((session.WorldScene().map.crypt->playerX != session.WorldScene().map.crypt->lastDrawPlayerX)
         || (session.WorldScene().map.crypt->playerY != session.WorldScene().map.crypt->lastDrawPlayerY)
         || session.WorldScene().movement.mapWindowReloadPending != 0) {
-        const std::int32_t loadYEnd = session.WorldScene().map.yEnd;
-        const std::int32_t loadXEnd = session.WorldScene().map.xEnd;
-        const std::int32_t loadYStart = session.WorldScene().map.yStart;
-        const std::int32_t loadXStart = session.WorldScene().map.xStart;
-        const std::int32_t floor = session.WorldScene().map.floor;
-        const auto mapId = std::bit_cast<std::int32_t>(session.WorldScene().map.mapId);
-        if (detail::ReadMapCacheRectangle_468C40(session,
-                mapId, floor, loadXStart, loadYStart, loadXEnd, loadYEnd,
-                session.WorldScene().map.data.tiles.data(), session.WorldScene().map.data.objects.data(), session.WorldScene().map.data.hits.data(), kMapViewportCells) < 0) {
+        if (!ReloadVisibleMapRectangle(session, cutMode)) {
             return;
-        }
-        const std::int32_t walkYEnd = session.WorldScene().map.yEnd;
-        const std::int32_t walkXEnd = session.WorldScene().map.xEnd;
-        const std::int32_t walkYStart = session.WorldScene().map.yStart;
-        const std::int32_t walkXStart = session.WorldScene().map.xStart;
-        if (cutMode) {
-            static_cast<void>(detail::BuildMapWalkability_46D9C0(session,
-                walkXStart, walkYStart, walkXEnd, walkYEnd,
-                session.WorldScene().map.data.tiles.data(), session.WorldScene().map.data.objects.data(), session.WorldScene().map.data.hits.data(),
-                session.WorldScene().map.data.walkability.data()));
-        } else {
-            static_cast<void>(detail::BuildGraphicMapWalkability_4693F0(
-                walkXStart, walkYStart, walkXEnd, walkYEnd,
-                session.WorldScene().map.data.tiles.data(), session.WorldScene().map.data.objects.data(), session.WorldScene().map.data.hits.data(),
-                session.WorldScene().map.data.walkability.data()));
         }
         if (session.WorldScene().map.waitingForRectangleData != 0) {
             const auto direction = std::bit_cast<std::int16_t>(session.WorldScene().map.requestedRectangleDirection);

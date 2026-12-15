@@ -16,9 +16,19 @@ struct MailStatusTextTable {
     const wchar_t* prefixes[25];
     const wchar_t* suffixes[20];
 
-    const wchar_t* Suffix(const std::int32_t status) const
+    const wchar_t* Prefix(std::int32_t server) const noexcept
     {
-        return suffixes[status - 1]; // 原0x638 + status*8：有效在线状态从1开始。
+        constexpr auto count = static_cast<std::int32_t>(sizeof(prefixes) / sizeof(prefixes[0]));
+        if (server >= count) {
+            server -= count;
+        }
+        return server >= 0 && server < count ? prefixes[server] : nullptr;
+    }
+
+    const wchar_t* Suffix(const std::int32_t status) const noexcept
+    {
+        constexpr auto count = static_cast<std::int32_t>(sizeof(suffixes) / sizeof(suffixes[0]));
+        return status >= 1 && status <= count ? suffixes[status - 1] : nullptr;
     }
 };
 
@@ -164,19 +174,33 @@ MailContactView WindowMail_MakeContactView(const world::detail::MiniMailContactR
     };
 }
 
+static void WindowMail_WriteOnlineText(WindowTextData& data,
+    const MailStatusTextTable& table, const std::int32_t server, const std::int32_t status,
+    const bool reversed)
+{
+    const wchar_t* const prefix = table.Prefix(server);
+    const wchar_t* const suffix = table.Suffix(status);
+    // 自动登录可能没有选择分组。缺少有效分组或状态时仍显示在线。
+    if (prefix == nullptr || suffix == nullptr) {
+        data.text = L"在线";
+    } else if (reversed) {
+        cg::text::FormatTo(data.text, L"逆-{}" /* 原常量参考：0x00587434。 */, prefix);
+    } else {
+        cg::text::FormatTo(data.text, L"{}{}" /* 原常量参考：0x005598F0。 */, prefix, suffix);
+    }
+}
+
 void WindowMail_WriteGuildStatus(session::ClientSession& session, WindowTextData* const data, const std::int32_t status)
 {
     auto& business = session.UiFrame().native.business;
-    if (status == 0) {
+    if (status < 0) {
+        data->text.clear();
+    } else if (status == 0) {
         data->text = L"离线" /* 原常量参考：0x0058743C。 */;
-        const std::int32_t currentStatus = cg::world::ReadGuildStatus10514AC(session);
-        data->style.color = business.mailGuildColorsD6784C[currentStatus];
+        data->style.color = business.mailGuildColorsD6784C[0];
     } else {
-        std::int32_t server = session.Connection().LoginRequests().selectedLoginServerGroup;
-        if (server >= 25) {
-            server -= 25;
-        }
-        cg::text::FormatTo(data->text, L"{}{}" /* 原常量参考：0x005598F0。 */, kMailGuildStatusText56F0AC.prefixes[server], kMailGuildStatusText56F0AC.Suffix(status));
+        WindowMail_WriteOnlineText(*data, kMailGuildStatusText56F0AC,
+            session.Connection().LoginRequests().selectedLoginServerGroup, status, false);
         data->style.color = business.mailGuildColorsD6784C[1];
     }
 }
@@ -189,18 +213,10 @@ void WindowMail_WriteContactStatus(session::ClientSession& session,
     }
     if (status == 0) {
         data->text = L"离线" /* 原常量参考：0x0058743C。 */;
-        const std::int16_t currentStatus = *record.status;
-        data->style.color = kMailStatusColors56F09C[currentStatus];
+        data->style.color = kMailStatusColors56F09C[0];
     } else {
-        std::int32_t server = session.Connection().LoginRequests().selectedLoginServerGroup;
-        if (server >= 25) {
-            server -= 25;
-        }
-        const wchar_t* const prefix = kMailContactStatusText56E9BC.prefixes[server];
-        cg::text::FormatTo(data->text, L"{}{}" /* 原常量参考：0x005598F0。 */, prefix, kMailContactStatusText56E9BC.Suffix(status));
-        if (*record.status == 10) {
-            cg::text::FormatTo(data->text, L"逆-{}" /* 原常量参考：0x00587434。 */, prefix);
-        }
+        WindowMail_WriteOnlineText(*data, kMailContactStatusText56E9BC,
+            session.Connection().LoginRequests().selectedLoginServerGroup, status, *record.status == 10);
         data->style.color = kMailStatusColors56F09C[1];
     }
 }

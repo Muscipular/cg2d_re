@@ -2,6 +2,7 @@
 #include "cg/session/ClientSession.hpp"
 #include "cg/session/ClientHost.hpp"
 #include "cg/core/LegacyNoOp.hpp"
+#include "cg/core/m_log.hpp"
 #include "cg/scene/character_select/CharacterSelectScene.hpp"
 #include "cg/script/LuaRuntime.hpp"
 #include "../scene/login/LoginSavedState.hpp"
@@ -51,6 +52,7 @@
 #include "BattleState.hpp"
 #include "ChatHistory.hpp"
 #include "MailState.hpp"
+#include "MapPrefetch.hpp"
 #include "PetTechniqueRecord.hpp"
 #include <format>
 #include "PlayerState.hpp"
@@ -2693,6 +2695,12 @@ std::int32_t __cdecl LoadCutMapData_46DB00(session::ClientSession& session, std:
     const std::int32_t count08 = static_cast<std::int32_t>(session.WorldScene().map.data.cut.count08);
     const std::int32_t count06 = static_cast<std::int32_t>(session.WorldScene().map.data.cut.count06);
     const std::int32_t count = count0A + count08 + count06;
+    if (count > static_cast<std::int32_t>(std::size(session.WorldScene().map.data.cut.records))) {
+        m_logw(L"[map] CUT record count exceeds capacity: %ls (%d)\n", path.c_str(), count);
+        std::fclose(file);
+        ResetCutMapData_46DC60(session);
+        return -1;
+    }
     for (std::int32_t index = 0; index < count; ++index) {
         CutRecord9FB954& record = session.WorldScene().map.data.cut.records[index];
         static_cast<std::uint32_t>(std::fread(&record.value00, 4, 1, file));
@@ -4126,6 +4134,10 @@ std::int32_t __cdecl LoadAndDrawMapTiles_469030(session::ClientSession& session)
         loadMapId, loadFloor, loadXStart, loadYStart, loadXEnd, loadYEnd,
         session.WorldScene().map.data.tiles.data(), session.WorldScene().map.data.objects.data(), session.WorldScene().map.data.hits.data());
     if (loadResult >= 0) {
+        // 过场绘制始终走普通地砖表，包括从 CUT 地图切换的情形。
+        if (session::GetClientHost().CurrentSession() == &session) {
+            PrefetchMapWindow(session.WorldScene().map, false, true);
+        }
         const std::int32_t walkYEnd = session.WorldScene().map.yEnd;
         const std::int32_t walkXEnd = session.WorldScene().map.xEnd;
         const std::int32_t walkYStart = session.WorldScene().map.yStart;
@@ -4364,6 +4376,9 @@ void __cdecl InitializeMapSceneResources_46DA80(
     std::uint32_t a4)
 {
     audio::ResetSpatialSoundSources_52CD40(session);
+    if (session::GetClientHost().CurrentSession() == &session) {
+        InvalidateMapPrefetch();
+    }
     session.WorldScene().map.resourceMapId = a1;
     session.WorldScene().map.resourceMode = a4;
     session.WorldScene().map.resourceFloor = a2;
@@ -9993,8 +10008,8 @@ std::int32_t __cdecl HandleMapRectangleDataReply_509100(cg::network::CgConnectio
         hitText, ',', 1, 99, field));
     hit[0] = static_cast<std::uint16_t>(network::Base62Decode_52D050(field));
 
+    std::size_t item = 1;
     if (firstStatus != 1) {
-        std::size_t item = 1;
         std::int32_t ordinal = 2;
         std::int32_t status;
         do {
@@ -10015,8 +10030,13 @@ std::int32_t __cdecl HandleMapRectangleDataReply_509100(cg::network::CgConnectio
         } while (status != 1);
     }
 
-    static_cast<void>(detail::WriteMapCacheRectangle_4688A0(connection.Owner(),
-        mapId, floor, xStart, yStart, xEnd, yEnd, tile, obj, hit));
+    const auto written = detail::WriteMapCacheRectangle_4688A0(connection.Owner(),
+        mapId, floor, xStart, yStart, xEnd, yEnd, tile, obj, hit);
+    // 局部帧中的两个 WORD 区各有 0x1000 字节，跨区的数据只交给原处理流程。
+    if (written == 0 && item <= (tileTextOffset - tileOffset) / sizeof(std::uint16_t)) {
+        detail::PrefetchMapEntryRectangle(connection.Owner(), mapId, floor, xStart, yStart, xEnd, yEnd,
+            {tile, item}, {obj, item});
+    }
     if ((connection.Owner().WorldScene().map.waitingForRectangleData != 0 || connection.Owner().WorldScene().mapRectangleRequestPending != 0)
         && connection.Owner().WorldScene().map.floor == floor) {
         detail::InvalidateMapDrawPosition_4691D0(connection.Owner());

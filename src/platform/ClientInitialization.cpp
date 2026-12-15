@@ -10,6 +10,7 @@
 #include "../ui/WindowRuntimeState.hpp"
 
 #include "cg/resource/AnimationRuntime.hpp"
+#include "cg/resource/BinInput.hpp"
 #include "cg/network/CgConnection.hpp"
 #include "cg/session/ClientSession.hpp"
 #include "cg/session/ClientHost.hpp"
@@ -222,17 +223,18 @@ int InitializeClient_4576B0(session::ClientSession& session)
             resource::gAnimePaths, resource::gAnimeInfoPaths) != 0) {
         resource::CloseGraphicFiles();
         resource::FreePrimaryGraphicResourceTables_457670();
-        ShowWideMessage(L"Anime.bin 读取错误", kConfirmCaption, kErrorMessageFlags);
+        ShowWideMessage(L"动画资源读取错误", kConfirmCaption, kErrorMessageFlags);
         return 0;
     }
-    resource::animation::CoordLoadInit_45C040(
+    const bool coordinatesReady = resource::animation::CoordLoadInit_45C040(
         resource::gCoordinatePaths, resource::gCoordinateInfoPaths);
     cg::yobi::RetainSceneEffectGraphicReferences();
-    if (resource::GraphicAlloc_4574E0() == 0) {
+    if (!coordinatesReady || resource::GraphicAlloc_4574E0() == 0) {
         resource::animation::AnimeUnload_45BEF0();
         resource::CloseGraphicFiles();
         resource::FreePrimaryGraphicResourceTables_457670();
-        ShowWideMessage(L"资源引用整理或配置失败", kConfirmCaption, kErrorMessageFlags);
+        ShowWideMessage(coordinatesReady ? L"资源引用整理或配置失败" : L"资源包坐标读取错误",
+            kConfirmCaption, kErrorMessageFlags);
         return 0;
     }
     static_cast<void>(render::InvalidateGraphicRefs_523350());
@@ -270,6 +272,10 @@ int InitializeClient_4576B0(session::ClientSession& session)
 
     login::detail::AppendSystemLog_44B5C0(L"initAutoMapColor Start");
     static_cast<void>(resource::LoadAutoMapColor_45A130(resource::gGraphicInfoPaths));
+    if (resource::BinPackFailed()) {
+        ShowWideMessage(L"资源包读取失败，请校验当前资源包。", kConfirmCaption, kErrorMessageFlags);
+        return 0;
+    }
     login::detail::AppendSystemLog_44B5C0(L"t_music_init Start");
     static_cast<void>(audio::InitializeAudio_5241A0(session));
     static_cast<void>(cg::audio::InitializeMusic_454C30(session, gLegacyWindow));

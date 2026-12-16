@@ -110,16 +110,34 @@ add_library(cg2d_re_lz4 STATIC 3rd/lz4/lib/lz4.c)
 target_include_directories(cg2d_re_lz4 PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/3rd/lz4/lib")
 target_compile_options(cg2d_re_lz4 PRIVATE /utf-8)
 
+# facebook/zstd v1.5.7 (f8745da6)，仅用官方 build/single_file_libs 生成的解码器。
+add_library(cg2d_re_zstd STATIC 3rd/zstd/zstddeclib.c)
+target_include_directories(cg2d_re_zstd PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/3rd/zstd")
+target_compile_options(cg2d_re_zstd PRIVATE /utf-8)
+
 # LUM01：用户提供的x64预编译静态库直接链接进客户端，不构建LuaJIT源码。
 add_library(cg2d_re_luajit_prebuilt STATIC IMPORTED)
 set_target_properties(cg2d_re_luajit_prebuilt PROPERTIES
     IMPORTED_LOCATION "${CMAKE_CURRENT_SOURCE_DIR}/3rd/luajit/lua51.lib")
 target_include_directories(cg2d_re_luajit_prebuilt INTERFACE
     "${CMAKE_CURRENT_SOURCE_DIR}/3rd/luajit")
+if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/3rd/luajit/luajit.h")
+    # 仓库忽略生成的 luajit.h，随附 lua51.lib 导出 luaJIT_version_2_1_ROLLING。
+    set(cg_luajit_template "${CMAKE_CURRENT_SOURCE_DIR}/3rd/luajit/luajit_rolling.h")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${cg_luajit_template}")
+    file(READ "${cg_luajit_template}" cg_luajit_header)
+    string(REPLACE "#error \"DO NOT USE luajit_rolling.h -- only include build-generated luajit.h\""
+        "" cg_luajit_header "${cg_luajit_header}")
+    file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/luajit/luajit.h" CONTENT "${cg_luajit_header}" @ONLY)
+    target_include_directories(cg2d_re_luajit_prebuilt INTERFACE "${CMAKE_CURRENT_BINARY_DIR}/luajit")
+endif()
 
 set(cg2d_re_core_sources
     src/text/Encoding.cpp
-        src/resource/ResourcePaths.cpp
+    src/resource/ResourcePaths.cpp
+    src/resource/BinInput.cpp
+    src/resource/RuntimeGraphic.cpp
+    src/resource/RuntimeAnimation.cpp
     src/resource/GraphicDecode.cpp
     src/resource/GraphicInfo.cpp
     src/resource/AnimationRuntime.cpp
@@ -131,6 +149,9 @@ set(cg2d_re_core_sources
     src/render/Font.cpp
     src/render/GraphicCacheState.cpp
     src/render/GraphicDxCache.cpp
+    src/render/IndexedSpriteAtlas.cpp
+    src/render/HdSprites.cpp
+    src/render/SceneTextureUploads.cpp
     src/render/PngImage.cpp
     src/render/Canvas.cpp
     src/render/GraphicPaletteCache.cpp
@@ -375,13 +396,13 @@ set_source_files_properties(${cg2d_re_startup_sources} src/platform/ClientEntry.
 # 保留原 sprintf/fopen 的行为；有效缓冲区等调用前提在各还原接口中记录。
 target_compile_definitions(cg2d_re_client PRIVATE _CRT_SECURE_NO_WARNINGS)
 target_link_libraries(cg2d_re_client PRIVATE
-    cg2d_re_lz4 cg2d_re_luajit_prebuilt cg2d_re_tmd
+    cg2d_re_lz4 cg2d_re_zstd cg2d_re_luajit_prebuilt cg2d_re_tmd
     SDL3::SDL3-static SDL3_mixer::SDL3_mixer-static yaml-cpp::yaml-cpp
     user32 shell32 gdi32 gdiplus windowscodecs shlwapi imm32
     ws2_32 winmm iphlpapi ole32 bcrypt dbghelp wininet dnsapi)
 # LUM01：预编译LuaJIT使用Release静态CRT；参与客户端链接的源码目标在Debug也须匹配/MT。
 # 保留各配置的调试信息与优化设置；SDL静态目标已在其子目录作用域匹配/MT。
-set_target_properties(cg2d_re_client cg2d_re_lz4 yaml-cpp
+set_target_properties(cg2d_re_client cg2d_re_lz4 cg2d_re_zstd yaml-cpp
     PROPERTIES MSVC_RUNTIME_LIBRARY MultiThreaded)
 # 保留链接映射及EXE导出符号，仅停止生成额外的导入库／导出描述文件。
 target_link_options(cg2d_re_client PRIVATE /NOIMPLIB /NOEXP
@@ -445,7 +466,7 @@ target_compile_options(cg2d_re_midi_to_wav PRIVATE /GR- /utf-8 /W4)
 target_link_libraries(cg2d_re_midi_to_wav PRIVATE SDL3::SDL3-static)
 set_target_properties(cg2d_re_midi_to_wav PROPERTIES MSVC_RUNTIME_LIBRARY MultiThreaded)
 
-# 业务开关覆盖全部自有目标，不传播至SDL、yaml-cpp和LZ4，避免切换时重编依赖。
+# 业务开关覆盖全部自有目标，不传播至SDL、yaml-cpp、LZ4和Zstd，避免切换时重编依赖。
 foreach(cg2d_re_target IN ITEMS cg2d_re_client cg2d_re_midi_to_wav)
     target_compile_definitions(${cg2d_re_target} PRIVATE
         "$<$<BOOL:${TAOMOLI}>:TAOMOLI>"

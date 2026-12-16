@@ -1,5 +1,6 @@
 #include "cg/resource/ResourcePaths.hpp"
 
+#include "cg/resource/BinInput.hpp"
 #include "cg/resource/GraphicInfo.hpp"
 #include "cg/resource/GraphicRead.hpp"
 #include "cg/render/Palette.hpp"
@@ -245,7 +246,14 @@ int BuildResourcePaths()
 {
     try {
         VM_HARD2_START
-        const YAML::Node config = YAML::LoadFile("cgmsv.yml");
+        YAML::Node config;
+        if (!MountBinPack(config)) {
+            platform::ShowWideMessage(L"资源包无法加载，请核对资源包、cgmsv.yml、调色板及 DBF。", L"资源加载", 0);
+            return -1;
+        }
+        if (BinPackStamp().empty()) {
+            config = YAML::LoadFile("cgmsv.yml");
+        }
         const YAML::Node sets = config["BinLoader"];
         if (!sets.IsSequence() || sets.size() == 0 || sets.size() > BinLoaderMaxGroups) {
             throw std::runtime_error("BinLoader requires 1-32 resource groups.");
@@ -255,6 +263,7 @@ int BuildResourcePaths()
             set = {};
             if (slot < sets.size()) {
                 const YAML::Node entry = sets[slot];
+                bool enabled = true;
                 if (const YAML::Node filter = entry["Filter"]; filter.IsDefined() && !filter.IsNull()) {
                     const auto matches = filter.IsScalar()
                         ? MatchesBinSetWindowFilter(filter.Scalar(), platform::gWindowWidth, platform::gWindowHeight)
@@ -263,10 +272,18 @@ int BuildResourcePaths()
                         throw std::runtime_error("BinLoader group " + std::to_string(slot + 1)
                             + ": invalid Filter expression.");
                     }
-                    if (!*matches) {
-                        continue; // 跳过整组文件，保留原配置槽号。
-                    }
+                    enabled = *matches;
                 }
+                if (RuntimePackMounted()) {
+                    if (enabled != RuntimeSlotEnabled(slot)) {
+                        platform::ShowWideMessage(L"当前游戏分辨率选用的资源组与运行包不匹配。\n"
+                            L"请恢复制包时的 /width 和 /height。", L"资源加载", 0);
+                        return -1;
+                    }
+                    gGraphicStartIndices[slot] = static_cast<std::int32_t>(RuntimeSlotBase(slot));
+                    continue;
+                }
+                if (!enabled) continue; // 跳过整组文件，保留原配置槽号。
                 set.graphic = text::FromUtf8Wide(entry["Graphic"].as<std::string>(""));
                 set.graphicInfo = text::FromUtf8Wide(entry["GraphicInfo"].as<std::string>(""));
                 set.anime = text::FromUtf8Wide(entry["Anime"].as<std::string>(""));

@@ -15,6 +15,10 @@ struct LegacyTextureDevice;
 // 原 RECT 的四项 S32，顺序为 left/top/right/bottom；缓存使用同一数值顺序。
 using TextureRectangle = std::array<std::int32_t, 4>;
 
+// 普通整图与索引图集共用同一套低 S16 坐标、翻转和屏幕裁剪规则。
+bool ClipIntegerTexture(std::int32_t x, std::int32_t y, TextureRectangle& source,
+    std::uint8_t mixFlags, TextureRectangle& destination) noexcept;
+
 // OPA01：原生贴图按设备门禁处理；模式1/2忽略整体Alpha、跳过加法效果，保留色键抠空。
 std::int32_t RenderLegacyImageTexture(
     TextureSurface* surface, const TextureRectangle& source,

@@ -9,8 +9,12 @@
 #include "cg/platform/MainLoop.hpp"
 #include "cg/render/RendererResources.hpp"
 #include "cg/render/SurfaceState.hpp"
+#include "cg/render/SceneTextureUploads.hpp"
+#include "cg/resource/HdOverlay.hpp"
 
 #include "GraphicDxCacheState.hpp"
+#include "HdSprites.hpp"
+#include "IndexedSpriteAtlas.hpp"
 #include "LegacyTextureDrawing.hpp"
 #include "PngImageInternal.hpp"
 #include "../world/ChatHistory.hpp"
@@ -71,10 +75,14 @@ struct SdlPresenter::Impl {
     // 外部窗口的 SDL wrapper，本类不拥有对应的原生窗口。
     SDL_Window* window = nullptr;
     SDL_Renderer* renderer = nullptr;
+    IndexedSpriteAtlas spriteAtlas;
     SDL_Texture* texture = nullptr;
     SDL_Texture* backTarget = nullptr; // GRT01：整帧合成的持久 GPU Back。
     HWND nativeWindow = nullptr; // 借用外部窗口，不参与销毁。
     SDL_Texture* completedGame = nullptr; // 窗口重绘只读取已完成帧，不能提前展示正在绘制的 Back。
+    std::unique_ptr<HdSprites> hd;
+    SDL_Texture* normalBack = nullptr;
+    SDL_Texture* normalCompleted = nullptr;
     SDL_Texture* caption = nullptr;
     platform::SessionCaptionAssets* captionAssets = nullptr; // 标题字形和图标子纹理与本设备同寿命。
     std::uint64_t captionRevision = 0;
@@ -102,8 +110,30 @@ struct SdlPresenter::Impl {
         return true;
     }
 
+    // 只在资源挂载和设备重建时切换。保留原目标，高清分配失败时原画可立即继续。
+    void DisableHd() noexcept
+    {
+        if (!hd) return;
+        hd.reset();
+        SDL_SetRenderTarget(renderer, nullptr);
+        SDL_DestroyTexture(backTarget);
+        if (completedGame) SDL_DestroyTexture(completedGame);
+        backTarget = std::exchange(normalBack, nullptr);
+        completedGame = std::exchange(normalCompleted, nullptr);
+        cpuModified = true;
+        gpuModified = false;
+        gpuDrawing = false;
+    }
+
+    bool UploadCpu(const void* pixels, const int pitch) const noexcept
+    {
+        const SDL_FRect rect{0, 0, static_cast<float>(width), static_cast<float>(height)};
+        return SDL_UpdateTexture(texture, nullptr, pixels, pitch) && SDL_RenderTexture(renderer, texture, nullptr, &rect);
+    }
+
     ~Impl()
     {
+        DisableHd();
         if (watchingEvents) {
             SDL_RemoveEventWatch(ObserveRenderEvent, this);
         }
@@ -117,6 +147,7 @@ struct SdlPresenter::Impl {
             SDL_DestroyTexture(backTarget);
         }
         if (renderer != nullptr) {
+            spriteAtlas.Detach();
             ReleaseRendererGpuTextures(renderer);
             SDL_DestroyRenderer(renderer);
         }
@@ -131,6 +162,55 @@ struct SdlPresenter::Impl {
         }
     }
 };
+
+void RefreshHdOverlay() noexcept
+{
+    auto* state = gRendererPresenter.impl_.get();
+    if (!state) return;
+    state->DisableHd();
+    if (!resource::RuntimeGraphicsReady() || !state->spriteAtlas.Owns(state->renderer)) return;
+    auto* renderer = state->renderer;
+    try {
+        auto sprites = HdSprites::Load(renderer);
+        if (!sprites) return;
+        // 两张 2 倍目标合计最多 64 MiB；CPU Back 和输入坐标始终按原游戏尺寸。
+        if (static_cast<std::uint64_t>(state->width) * state->height > 2097152) {
+            m_log_iw(L"高清渲染目标超过预算，使用原画。\n");
+            return;
+        }
+        using Target = std::unique_ptr<SDL_Texture, decltype(&SDL_DestroyTexture)>;
+        const auto create = [&]() {
+            return Target{SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET,
+                state->width * 2, state->height * 2), SDL_DestroyTexture};
+        };
+        auto back = create();
+        auto completed = state->completedGame ? create() : Target{nullptr, SDL_DestroyTexture};
+        const auto initialize = [&](SDL_Texture* texture, const float scale) {
+            return texture && SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_NONE)
+                && SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_NEAREST)
+                && SDL_SetRenderTarget(renderer, texture) && SDL_SetRenderScale(renderer, scale, scale)
+                && SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) && SDL_RenderClear(renderer);
+        };
+        const bool ready = initialize(back.get(), 2.f) && (!state->completedGame || initialize(completed.get(), 1.f));
+        if (!SDL_SetRenderTarget(renderer, nullptr) || !ready) {
+            m_log_iw(L"高清渲染目标创建失败，使用原画。\n");
+            return;
+        }
+        state->normalBack = std::exchange(state->backTarget, back.release());
+        state->normalCompleted = std::exchange(state->completedGame, completed.release());
+        state->hd = std::move(sprites);
+        const auto targetBytes = static_cast<std::uint64_t>(state->width) * state->height * 16;
+        state->hd->Activate(state->completedGame ? 2 * targetBytes : targetBytes);
+        RefreshHdSurfaceBindings();
+        state->cpuModified = true;
+        state->gpuModified = false;
+        state->gpuDrawing = false;
+        m_log_iw(L"hd2x.cghd 已启用，目标 %d×%d，图集和色表 %llu 字节。\n",
+            state->width * 2, state->height * 2, GetHdSpriteStats().gpuBytes);
+    } catch (const std::exception& error) {
+        m_log_iw(L"hd2x.cghd 未启用，使用原画：%hs\n", error.what());
+    }
+}
 
 SdlPresenter::SdlPresenter() noexcept = default;
 
@@ -274,6 +354,8 @@ bool SdlPresenter::Create(
     pending->watchingEvents = true;
 
     impl_ = std::move(pending);
+    impl_->spriteAtlas.Attach(impl_->renderer, *this);
+    if (this == &gRendererPresenter) RefreshHdOverlay();
     if (impl_->completedGame && !RepaintWindow()) {
         impl_.reset();
         return false;
@@ -314,8 +396,7 @@ bool SdlPresenter::Present(std::span<const std::uint32_t> pixels, int pitchBytes
 
     if (impl_->cpuModified || !impl_->gpuDrawing) {
         if (!SDL_SetRenderTarget(impl_->renderer, impl_->backTarget)
-            || !SDL_UpdateTexture(impl_->texture, nullptr, pixels.data(), pitchBytes)
-            || !SDL_RenderTexture(impl_->renderer, impl_->texture, nullptr, nullptr)) {
+            || !impl_->UploadCpu(pixels.data(), pitchBytes)) {
             impl_->resourcesLost.store(true, std::memory_order_relaxed);
             return FailSdl(L"Upload CPU Back");
         }
@@ -393,6 +474,13 @@ bool SdlPresenter::RepaintWindow() noexcept
     return true;
 }
 
+void SdlPresenter::PrepareSceneTextures(const double remainingMs) noexcept
+{
+    if (impl_ && !impl_->resourcesLost.load(std::memory_order_relaxed)) {
+        PrepareSceneTextureUploads(impl_->renderer, remainingMs);
+    }
+}
+
 bool SdlPresenter::PrepareGpuFrame() noexcept
 {
     if (impl_ == nullptr || impl_->resourcesLost.load(std::memory_order_relaxed)) {
@@ -402,9 +490,7 @@ bool SdlPresenter::PrepareGpuFrame() noexcept
         return FailSdl(L"SDL_SetRenderTarget(Back)");
     }
     if (impl_->cpuModified) {
-        if (!SDL_UpdateTexture(impl_->texture, nullptr, ReadCpuBackPixels().data(),
-                static_cast<int>(GetCpuSurfacePitchBytes()))
-            || !SDL_RenderTexture(impl_->renderer, impl_->texture, nullptr, nullptr)) {
+        if (!impl_->UploadCpu(ReadCpuBackPixels().data(), static_cast<int>(GetCpuSurfacePitchBytes()))) {
             return FailSdl(L"Upload modified CPU Back");
         }
         impl_->cpuModified = false;
@@ -429,7 +515,9 @@ bool SdlPresenter::DrawTexture(
     } else {
         blend = SDL_BLENDMODE_BLEND;
     }
-    const bool premultiplyAlpha = linearSampling && surface != nullptr && blend == SDL_BLENDMODE_BLEND;
+    auto sample = source;
+    auto* const overlay = impl_->hd && surface ? GetHdSurfaceTexture(surface, sample) : nullptr;
+    const bool premultiplyAlpha = linearSampling && !overlay && surface != nullptr && blend == SDL_BLENDMODE_BLEND;
     if (premultiplyAlpha) {
         blend = SDL_BLENDMODE_BLEND_PREMULTIPLIED;
     }
@@ -446,12 +534,12 @@ bool SdlPresenter::DrawTexture(
             && SDL_SetRenderDrawColor(impl_->renderer, red, green, blue, alpha)
             && SDL_RenderFillRect(impl_->renderer, &output);
     } else {
-        SDL_Texture* const texture = GetTextureGpuTexture(surface, impl_->renderer, premultiplyAlpha);
+        SDL_Texture* const texture = overlay ? overlay : GetTextureGpuTexture(surface, impl_->renderer, premultiplyAlpha);
         if (texture == nullptr) { return FailSdl(L"Upload image texture"); }
-        const SDL_FRect input {std::min(source[0], source[2]), std::min(source[1], source[3]),
-            std::abs(source[2] - source[0]), std::abs(source[3] - source[1])};
-        const bool flipX = (source[2] < source[0]) != (destination[2] < destination[0]);
-        const bool flipY = (source[3] < source[1]) != (destination[3] < destination[1]);
+        const SDL_FRect input {std::min(sample[0], sample[2]), std::min(sample[1], sample[3]),
+            std::abs(sample[2] - sample[0]), std::abs(sample[3] - sample[1])};
+        const bool flipX = (sample[2] < sample[0]) != (destination[2] < destination[0]);
+        const bool flipY = (sample[3] < sample[1]) != (destination[3] < destination[1]);
         const auto flip = static_cast<SDL_FlipMode>(
             (flipX ? SDL_FLIP_HORIZONTAL : 0) | (flipY ? SDL_FLIP_VERTICAL : 0));
         // 预乘混合不再由硬件将RGB乘Alpha，全局透明度也须同步调制RGB。
@@ -459,14 +547,25 @@ bool SdlPresenter::DrawTexture(
         const auto modRed = static_cast<std::uint8_t>((red * colorAlpha + 127u) / 255u);
         const auto modGreen = static_cast<std::uint8_t>((green * colorAlpha + 127u) / 255u);
         const auto modBlue = static_cast<std::uint8_t>((blue * colorAlpha + 127u) / 255u);
-        // 共享纹理可能随后用于普通绘制，每次提交均明确采样模式。
-        drawn = SDL_SetTextureScaleMode(texture, linearSampling ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST)
+        // 索引代表色表项，不能在两个索引值之间插值。
+        const bool linear = linearSampling && texture->format != SDL_PIXELFORMAT_INDEX8;
+        drawn = SDL_SetTextureScaleMode(texture, linear ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST)
             && SDL_SetTextureColorMod(texture, modRed, modGreen, modBlue)
             && SDL_SetTextureAlphaMod(texture, alpha)
             && SDL_SetTextureBlendMode(texture, blend)
             && SDL_RenderTextureRotated(impl_->renderer, texture, &input, &output, 0.0, nullptr, flip);
     }
     if (!drawn) { return FailSdl(L"Draw GPU rectangle"); }
+    impl_->gpuModified = true;
+    return true;
+}
+
+bool SdlPresenter::DrawIndexedGeometry(SDL_Texture* const texture,
+    const std::span<const SDL_Vertex> vertices) noexcept
+{
+    if (!PrepareGpuFrame()) return false;
+    if (!SDL_RenderGeometry(impl_->renderer, texture, vertices.data(),
+            static_cast<int>(vertices.size()), nullptr, 0)) return FailSdl(L"Draw indexed sprites");
     impl_->gpuModified = true;
     return true;
 }
@@ -523,6 +622,9 @@ bool SdlPresenter::ReadFrame(std::span<std::uint32_t> pixels, const int pitchByt
     std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> captured {
         SDL_RenderReadPixels(impl_->renderer, nullptr), SDL_DestroySurface
     };
+    if (captured && impl_->hd) {
+        captured.reset(SDL_ScaleSurface(captured.get(), impl_->width, impl_->height, SDL_SCALEMODE_NEAREST));
+    }
     if (captured == nullptr || !SDL_ConvertPixels(impl_->width, impl_->height,
             captured->format, captured->pixels, captured->pitch,
             SDL_PIXELFORMAT_XRGB8888, pixels.data(), pitchBytes)) {
@@ -530,6 +632,34 @@ bool SdlPresenter::ReadFrame(std::span<std::uint32_t> pixels, const int pitchByt
     }
     impl_->gpuModified = false;
     return true;
+}
+
+SDL_Surface* SdlPresenter::ReadCompletedFrame() noexcept
+{
+    if (!SDL_IsMainThread() || !impl_ || !impl_->completedGame
+        || impl_->resourcesLost.load(std::memory_order_relaxed)) return nullptr;
+
+    auto* const renderer = impl_->renderer;
+    auto* const previousTarget = SDL_GetRenderTarget(renderer);
+    SDL_Surface* captured = nullptr;
+    if (SDL_SetRenderTarget(renderer, impl_->completedGame)) {
+        captured = SDL_RenderReadPixels(renderer, nullptr);
+    }
+
+    if (!SDL_SetRenderTarget(renderer, previousTarget)) {
+        // 目标恢复失败须沿原设备恢复路径重建呈现器。
+        impl_->resourcesLost.store(true, std::memory_order_relaxed);
+        platform::gRendererLost = 1;
+    }
+    if (!captured) return nullptr;
+    const int scale = impl_->hd ? 2 : 1;
+    if (impl_->resourcesLost.load(std::memory_order_relaxed)
+        || captured->w != impl_->width * scale || captured->h != impl_->height * scale
+        || impl_->width != GetCpuSurfaceWidth() || impl_->height != GetCpuSurfaceHeight()) {
+        SDL_DestroySurface(captured);
+        return nullptr;
+    }
+    return captured;
 }
 
 void SdlPresenter::MarkCpuFrameModified() noexcept
@@ -639,14 +769,24 @@ void RepaintSessionWindow() noexcept
 }
 
 // 原函数：0x0044C560。
-void Flip_44C560()
+bool Flip_44C560()
 {
-    if (!gRendererPresenter.Present(
-            ReadCpuBackPixels(), static_cast<int>(GetCpuSurfacePitchBytes()))) {
-        platform::gRendererLost = 1;
-    }
+    const bool presented = gRendererPresenter.Present(
+        ReadCpuBackPixels(), static_cast<int>(GetCpuSurfacePitchBytes()));
+    if (!presented) platform::gRendererLost = 1;
     gFrameParity628FC8 = gFrameParity628FC8 == 0 ? 1u : 0u;
     CleanupPngImageCache();
+    return presented;
+}
+
+void PrepareNextSceneTextures(const double remainingMs) noexcept
+{
+    gRendererPresenter.PrepareSceneTextures(remainingMs);
+}
+
+SDL_Surface* ReadCompletedGameFrame() noexcept
+{
+    return platform::gRendererLost == 0 ? gRendererPresenter.ReadCompletedFrame() : nullptr;
 }
 
 // 原函数：0x00453E80。
@@ -726,6 +866,19 @@ void TakeScreenshot_453760(session::ClientSession& session)
     }
     if (sequence >= 1000) {
         world::AppendChatMessage_44B050(session, L"今天已经不能存取更多的画面了。" /* 原常量参考：0x005566F4。 */, 4, 3);
+        return;
+    }
+    if (GetHdSpriteStats().scale == 2 || game.right - game.left != GetCpuSurfaceWidth()) {
+        // 与只读截图使用同一个完整帧。负高度的 BMP 按自顶向下行序保存，不受桌面遮挡和缩放影响。
+        using Surface = std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)>;
+        const Surface frame{ReadCompletedGameFrame(), SDL_DestroySurface};
+        const Surface bgr{frame ? SDL_ConvertSurface(frame.get(), SDL_PIXELFORMAT_BGR24) : nullptr, SDL_DestroySurface};
+        const bool saved = bgr && bgr->pitch == ((bgr->w * 3 + 3) & ~3)
+            && SaveScreenshotBitmap_453E80(static_cast<const std::uint8_t*>(bgr->pixels),
+                bgr->w, -bgr->h, path.c_str()) != 0;
+        const auto message = saved ? std::format(L"画面已储存。({})", path)
+                                   : std::format(L"画面储存失败。({})", path);
+        world::AppendChatMessage_44B050(session, message, 4, 3);
         return;
     }
     if (GetLegacyTextureState().pixelBitCount == 32) {

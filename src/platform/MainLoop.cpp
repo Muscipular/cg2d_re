@@ -1,3 +1,5 @@
+#include "../world/MapPrefetch.hpp"
+#include "cg/render/SceneTextureUploads.hpp"
 #include "cg/network/CgConnection.hpp"
 #include "cg/session/ClientSession.hpp"
 #include "cg/session/ClientHost.hpp"
@@ -108,6 +110,7 @@ void ShowModeChange_458A40(session::ClientSession& session)
 static void AdvanceSessionFrame(session::ClientSession& session)
 {
     const bool isCurrent = cg::session::GetClientHost().CurrentSession() == &session;
+    const bool wasMapScene = session.WorldScene().sceneType == 9;
     auto& connection = session.Connection();
     KeepAlive_457AB0(connection);
     world::UpdateGameTime(session, &session.WorldScene().gameTime.value);
@@ -136,6 +139,9 @@ static void AdvanceSessionFrame(session::ClientSession& session)
     UpdateAudioAndSkipMciClose_52CD30(session, -1);
     world::Update(session);
     script::UpdateLuaScene(session);
+    if (isCurrent && wasMapScene && session.WorldScene().sceneType != 9) {
+        world::detail::InvalidateMapPrefetch();
+    }
     if (gWindowActiveState != 0 || !isCurrent) {
         UpdateCursor_506E00(session);
         render::SortTextures_520790();
@@ -201,11 +207,13 @@ static void FinishCurrentSessionFrame(session::ClientSession& session, const boo
     }
     render::DrawAllQueued_520DD0(session);
     world::CopyWorldProjectionState_468FF0(session);
-    if (presentationReady) {
-        render::Flip_44C560();
-    }
-
+    const bool frameReady = presentationReady && render::Flip_44C560();
     auto tick = getTickCount();
+    if (frameReady && gWindowActiveState != 0 && !gRendererLost
+        && gCatchUpCount == 1 && session.WorldScene().sceneType == 9) {
+        render::PrepareNextSceneTextures(gLastRenderDt - static_cast<double>(tick));
+        tick = getTickCount();
+    }
     while (!(static_cast<double>(tick) > gLastRenderDt)) {
         Sleep(1);
         tick = getTickCount();

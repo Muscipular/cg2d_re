@@ -26,7 +26,9 @@ enum GraphicBatchType : std::uint8_t {
     GraphicBatch_FullscreenBackground = 15, // R03／LUR01 共用完整源图铺满窗口。
     GraphicBatch_Canvas = 16,
     GraphicBatch_FullscreenBackgroundTrimmed = 17, // 仅按有效 Alpha 范围铺满，去除外围透明行列。
-    GraphicBatch_BattleBackground = 18, // 战斗蒙版铺满画布，实际缩放时使用线性采样。
+    GraphicBatch_BattleBackground = 18, // 单幅战场背景居中，外围显示地图。
+    GraphicBatch_BattleGrid = 19, // 菱形战场按原格距向四周扩展。
+    GraphicBatch_BattleScreenEffect = 20, // 全屏法术光幕保留覆盖范围及采样方式。
 };
 
 // GraphicDescriptor16::mixFlags 的位值；组合以 U8 保存，保留动画原字节中的未知位。
@@ -188,8 +190,8 @@ std::int32_t DrawRectangle(
     std::int16_t x, std::int16_t y, std::int16_t width, std::int16_t height,
     std::uint8_t layer, std::uint32_t color);
 
-// R03：借原 DrawGraphic 生产战斗背景记录，并标为独立缩放批次。
-std::int32_t DrawBattleBackgroundScaled(
+// 按服务端图号选择战场底图或带格线的战斗蒙版。
+std::int32_t DrawBattleBackground(
     std::uint8_t layer, std::int32_t imageNo, const GraphicDescriptor16* descriptor = nullptr);
 
 // 将成功入队的背景改为全屏批次；保留原索引／失败值、层序与描述符。

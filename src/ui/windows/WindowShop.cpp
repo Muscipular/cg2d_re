@@ -471,7 +471,7 @@ static std::int32_t WindowItem_DrawShopTooltip(
     const auto* const lines = record->description.data() + page * 8;
     const std::int16_t y = std::bit_cast<std::int16_t>(interaction.tooltipY);
     const std::int16_t x = std::bit_cast<std::int16_t>(interaction.tooltipX);
-    return WindowItem_DrawTooltip(session, x, y, title.c_str(), titleColor, lines, 8, footer, 4);
+    return WindowItem_DrawTooltip(session, x, y, title.c_str(), titleColor, lines, 8, footer, 4, (flags & 0x100u) == 0);
 }
 
 // 原函数：0x004B6C50。
@@ -1027,7 +1027,7 @@ static void WindowShop_RefreshBuyRows(WindowInstance& callbackWindow)
         auto* const indexedElement4 = currentWindow->FindElementById(NativeElementKey(row + 17));
         auto* const indexedElement5 = currentWindow->FindElementById(NativeElementKey(row + 22));
         if (indexedElement4 && indexedElement5) {
-            WindowRuntime_FillTwoTextLines(indexedElement4->data.text, indexedElement5->data.text, buffer);
+            WindowRuntime_FillTwoTextLines(indexedElement4->data.text, indexedElement5->data.text, buffer, (flags & 0x100u) == 0);
         }
         record = &shop.items[shop.scroll + row];
         if (record->allowed != 0) {
@@ -1169,7 +1169,7 @@ static void WindowShop_RefreshSellRows(WindowInstance& callbackWindow)
         auto* const indexedElement4 = currentWindow->FindElementById(NativeElementKey(row + 17));
         auto* const indexedElement5 = currentWindow->FindElementById(NativeElementKey(row + 22));
         if (indexedElement4 && indexedElement5) {
-            WindowRuntime_FillTwoTextLines(indexedElement4->data.text, indexedElement5->data.text, buffer);
+            WindowRuntime_FillTwoTextLines(indexedElement4->data.text, indexedElement5->data.text, buffer, (flags & 0x100u) == 0);
         }
         index = std::bit_cast<std::int8_t>(shop.selectedSlots[shop.scroll + row]);
         record = &shop.items[index];
@@ -1314,7 +1314,7 @@ static void WindowShop_RefreshExchangeRows(WindowInstance& callbackWindow)
         auto* const indexedElement4 = currentWindow->FindElementById(NativeElementKey(row + 17));
         auto* const indexedElement5 = currentWindow->FindElementById(NativeElementKey(row + 22));
         if (indexedElement4 && indexedElement5) {
-            WindowRuntime_FillTwoTextLines(indexedElement4->data.text, indexedElement5->data.text, buffer);
+            WindowRuntime_FillTwoTextLines(indexedElement4->data.text, indexedElement5->data.text, buffer, (flags & 0x100u) == 0);
         }
         record = &shop.items[shop.scroll + row];
         const std::int32_t available = shop.available;
@@ -1399,7 +1399,7 @@ static void WindowShop_RefreshDetailName(WindowInstance& callbackWindow)
     auto* const element23 = currentWindow->FindElementById(WindowShopElementId::Element23);
     if (element18 && element23) {
         WindowRuntime_FillTwoTextLines(element18->data.text,
-            element23->data.text, shop.detail.name);
+            element23->data.text, shop.detail.name, true);
     }
     return;
 }
@@ -3347,6 +3347,7 @@ static std::int32_t WindowShop_HandleSaleSelection(WindowInstance& callbackWindo
         if ((flags & 0x100u) != 0) {
             cg::text::FormatTo(buffer, L"{}[kok]", record->name);
             uiFrame.hoverText = buffer;
+            uiFrame.itemHoverText = uiFrame.hoverText;
         } else {
             flags = static_cast<std::uint32_t>(record->flags);
             if ((flags & 0x200u) != 0) {
@@ -3549,6 +3550,7 @@ static std::int32_t WindowShop_HandleInventory(WindowInstance& callbackWindow, c
             }
             if (!item.memo.empty() && (item.flags & 0x100u) != 0) {
                 uiFrame.hoverText = item.name + L"[kok]";
+                uiFrame.itemHoverText = uiFrame.hoverText;
             } else if ((item.flags & 0x200u) != 0) {
                 uiFrame.hoverText = item.memo + L"[han]";
             }
@@ -3711,7 +3713,7 @@ static std::int32_t WindowShop_HandleConfirmation(WindowInstance& callbackWindow
                     4, 12, 0, buffer, 0, countFrame));
                 const auto nameFrame = static_cast<std::uint8_t>(callbackWindow.ownerSession->UiFrame().hoverFramePaletteIndex);
                 const auto nameColor = std::bit_cast<std::int8_t>(static_cast<std::uint8_t>(item.color));
-                static_cast<void>(render::DrawText_456780(
+                static_cast<void>(render::DrawItemName(
                     static_cast<std::int16_t>(x), static_cast<std::int16_t>(y + 50),
                     4, 12, nameColor, item.name, 0, nameFrame));
             }

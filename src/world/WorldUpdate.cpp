@@ -33,6 +33,7 @@
 #include "BattleState.hpp"
 #include "ChatHistory.hpp"
 #include "MailState.hpp"
+#include "NameColors.hpp"
 #include "PlayerState.hpp"
 #include "WorldMapState.hpp"
 #include "WorldObjectState.hpp"
@@ -57,6 +58,7 @@ void Update(session::ClientSession& session)
     }
 
     const std::int32_t sceneType = session.WorldScene().sceneType;
+    UpdateNameColorSync(session);
     session.WorldScene().map.surfaceCacheEnabled = 0;
     switch (sceneType) {
     case 1: {

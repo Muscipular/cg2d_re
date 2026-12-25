@@ -19,7 +19,7 @@ public:
         std::wstring label;
         bool selected;
         bool disconnected;
-        std::wstring details; // 标题Tab及悬停共用的等级和HP/FP快照，不用于系统窗口标题。
+        std::wstring details; // 单开标题栏、多开标签及悬停提示共用的等级和HP/FP快照，不用于系统窗口标题。
     };
 
     struct SessionEntry {

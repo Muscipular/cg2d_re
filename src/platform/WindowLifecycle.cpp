@@ -152,6 +152,7 @@ static UINT gConsumedMouseUps = 0;
 static std::deque<Command> gCommands;
 static std::vector<session::ClientHost::MenuEntry> gEntries;
 static std::wstring gTitle; // 不以字面量静态填充SSO缓冲区，避免VM自动字符串处理将对象地址当作文本重定向。
+static std::size_t gTitleLabelEnd = 0; // 角色状态只插入自绘标题，系统窗口标题保持原文。
 static std::size_t gFirstTab = 0;
 static std::uint64_t gCurrentTab = 0;
 static std::uint64_t gEntriesRefreshTick = 0; // 会话显示快照的毫秒刷新基线。
@@ -401,7 +402,11 @@ static bool DrawCaption(HWND window, SDL_Renderer* renderer, SessionCaptionAsset
     if (layout.count == 0) {
         const int gap = Scale(8, layout.dpi);
         const RECT label {layout.add.right + gap, layout.title.top, layout.minimize.left - gap, layout.title.bottom};
-        if (!drawLabel(0, label, gTitle, textColor, 0)) return false;
+        std::wstring title = gTitle;
+        if (gTitleLabelEnd != 0 && gEntries.size() == 1 && gEntries.front().selected) {
+            title.insert(gTitleLabelEnd, gEntries.front().details);
+        }
+        if (!drawLabel(0, label, std::move(title), textColor, 0)) return false;
     }
     for (std::size_t index = 0; index < layout.count; ++index) {
         const auto& entry = gEntries[layout.first + index];
@@ -966,16 +971,19 @@ void RefreshSessionWindow()
     VM_LIGHT_START
     auto& host = session::GetClientHost();
     std::wstring title = L"CG2D RE\0\0\0\0\0\0\0\0";
+    std::size_t labelEnd = 0;
     if (const auto* current = host.CurrentSession()) {
         title += L" - \0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
         title += host.CurrentLabel();
+        labelEnd = title.size();
         if (current->Disconnected()) title += L" [断线]\0\0\0\0\0\0\0\0";
         title += L" // 开启者，你今天爆揍一顿小吸兽了吗？\0\0\0\0\0\0\0\0";
     }
     const HWND window = gLegacyWindow;
-    const bool titleChanged = title != gTitle;
+    const bool titleChanged = title != gTitle || labelEnd != gTitleLabelEnd;
     if (titleChanged) {
         gTitle = title;
+        gTitleLabelEnd = labelEnd;
         SetWindowTextW(window, title.c_str());
     }
     const bool entriesChanged = gEntriesDirty || titleChanged || gCurrentTab != host.CurrentId()
